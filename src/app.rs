@@ -5401,6 +5401,23 @@ impl App {
                     self.refresh_file_menu();
                     return;
                 }
+                // golem: Ctrl+click on a URL or path opens it.
+                if mouse.modifiers.contains(KeyModifiers::CONTROL) {
+                    if let Some(target) = self
+                        .chat_hit(mouse.column, mouse.row)
+                        .and_then(|p| self.link_target_at(p))
+                    {
+                        self.sel = None;
+                        self.selecting = false;
+                        self.last_click = None;
+                        self.input_sel = None;
+                        self.input_selecting = false;
+                        match crate::links::open(&target) {
+                            Ok(note) | Err(note) => self.show_tip(note),
+                        }
+                        return;
+                    }
+                }
                 let Some(p) = self.chat_hit(mouse.column, mouse.row) else {
                     // Click outside the chat pane dismisses the highlight.
                     self.sel = None;
@@ -5705,6 +5722,63 @@ impl App {
             line: self.chat_view.top + rel,
             col: (col - a.x) as usize,
         })
+    }
+
+    /// golem: the URL or path under a chat point, rows hard-wrapped by the
+    /// layout joined back (prose rows filled to the wrap width, code rows
+    /// marked as wrapping).
+    fn link_target_at(&self, p: SelPoint) -> Option<crate::links::Target> {
+        use crate::markdown::CodeLine;
+        let view = &self.chat_view;
+        let row = p.line.checked_sub(view.top)?;
+        let cells = |s: &str| s.chars().map(|c| c.width().unwrap_or(0).max(1)).sum::<usize>();
+        let wrap_width = view
+            .lines
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| view.code.get(*i).copied().flatten().is_none())
+            .map(|(_, l)| cells(l.trim_end()))
+            .max()
+            .unwrap_or(0);
+        let texts: Vec<(String, usize, bool)> = view
+            .lines
+            .iter()
+            .enumerate()
+            .map(|(i, line)| match view.code.get(i).copied().flatten() {
+                Some(CodeLine::Row { start, end, wraps }) => {
+                    let text = slice_by_cells(line, start, end);
+                    let text = if wraps { text } else { text.trim_end().to_string() };
+                    (text, start, wraps)
+                }
+                Some(_) => (String::new(), 0, false),
+                None => {
+                    let body = line.trim_end();
+                    let lead = body.len() - body.trim_start().len();
+                    let full = wrap_width > 0
+                        && cells(body) >= wrap_width
+                        && !body.ends_with(char::is_whitespace);
+                    (body[lead..].to_string(), cells(&body[..lead]), full)
+                }
+            })
+            .collect();
+        let rows: Vec<crate::links::Row> = texts
+            .iter()
+            .map(|(text, start, continues)| crate::links::Row {
+                text,
+                start: *start,
+                continues: *continues,
+            })
+            .collect();
+        let cwd = if self.cfg.workspace.is_empty() {
+            std::env::current_dir().ok()?
+        } else {
+            std::path::PathBuf::from(&self.cfg.workspace)
+        };
+        let targets: Vec<crate::links::Target> = crate::links::link_in_rows(&rows, row, p.col)
+            .iter()
+            .filter_map(|raw| crate::links::resolve(raw, &cwd, |p| p.exists()))
+            .collect();
+        crate::links::pick(targets, |p| p.exists())
     }
 
     /// Like `chat_hit`, but clamps to the pane so drags outside it still

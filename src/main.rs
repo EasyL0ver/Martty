@@ -17,6 +17,7 @@ mod elicitation;
 mod events;
 mod file_ref;
 mod input;
+mod links;
 mod locale;
 mod logo;
 mod markdown;
