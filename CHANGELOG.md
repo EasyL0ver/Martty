@@ -5,6 +5,10 @@ All notable changes to this project are documented here. The project follows
 
 ## [Unreleased]
 
+### Changed
+
+- Remove the rotating `Tip · …` hints from the composer. The composer's top border row (cap row) now appears only while a plugin input dock or a transient action message is shown; otherwise the borderless composer is drawn.
+
 ### Fixed
 
 - Keep assistant replies in chronological order when replaying ACP history without message-final metadata.

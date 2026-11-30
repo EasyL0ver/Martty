@@ -510,9 +510,10 @@ fn pending_cordis_approval_renders_above_tips_and_alt_shortcut_answers_it() {
             purpose: "Show jobs and web fetches".into(),
         }]
     );
+    app.show_tip("copied");
     let frame = crate::ui::dump_frame(&mut app, 120, 24);
     let approval = frame.find("Right sidebar").expect("approval row");
-    let tips = frame.find("Tip").expect("tip row");
+    let tips = frame.find("copied").expect("tip row");
     assert!(approval < tips, "approval must render above tips");
 
     app.handle(

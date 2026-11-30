@@ -153,6 +153,7 @@ fn conversation_input_dock_is_compact_and_does_not_claim_the_sidebar() {
         &ctl,
     );
 
+    app.show_tip("copied");
     let frame = crate::ui::dump_frame(&mut app, 100, 24);
 
     assert!(
@@ -169,7 +170,7 @@ fn conversation_input_dock_is_compact_and_does_not_claim_the_sidebar() {
         "the dock owns the single cap row:\n{frame}"
     );
     assert!(
-        !lines.iter().any(|line| line.contains("Tip ·")),
+        !lines.iter().any(|line| line.contains("copied")),
         "a dock present means no tip line — the cap stays one row:\n{frame}"
     );
     assert_eq!(

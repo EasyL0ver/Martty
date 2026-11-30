@@ -106,6 +106,8 @@ fn composer_is_a_rounded_box_surface() {
     use ratatui::Terminal;
     let mut app = test_app();
     app.show_banner = false;
+    // The box (cap row) shows only with a dock or a transient tip.
+    app.show_tip("copied");
     let backend = TestBackend::new(80, 20);
     let mut terminal = Terminal::new(backend).expect("test terminal");
     terminal.draw(|f| draw(f, &mut app)).expect("draw frame");
@@ -130,16 +132,44 @@ fn composer_is_a_rounded_box_surface() {
     assert_eq!(buf[(4, 10)].bg, theme.bg, "chat keeps the base background");
 }
 
+/// No transient tip and no input dock: the cap row takes no space — the
+/// borderless composer is drawn and no rotating "Tip ·" hint appears.
+/// A transient tip brings the box (and its cap row) back.
+#[test]
+fn composer_cap_row_collapses_without_tip_or_dock() {
+    let mut app = test_app();
+    app.show_banner = false;
+    let frame = dump_frame(&mut app, 80, 20);
+    assert!(!frame.contains("Tip"), "no rotating tip:\n{frame}");
+    assert!(!frame.contains('╭'), "no cap row / box border:\n{frame}");
+    assert!(app.composer_box.is_none(), "no drag handle without a cap row");
+
+    app.show_tip("copied");
+    let frame = dump_frame(&mut app, 80, 20);
+    let cap = frame
+        .lines()
+        .find(|line| line.contains("copied"))
+        .expect("transient tip on the cap row");
+    assert!(cap.starts_with('╭'), "{frame}");
+    assert!(app.composer_box.is_some());
+
+    app.tip = None;
+    let frame = dump_frame(&mut app, 80, 20);
+    assert!(!frame.contains('╭'), "cap row collapses again:\n{frame}");
+}
+
 #[test]
 fn composer_cap_persistently_shows_the_workspace() {
     let mut app = test_app();
     app.show_banner = false;
+    // The box (cap row) shows only with a dock or a transient tip.
+    app.show_tip("copied");
     app.cfg.workspace = "/work/acme/projects/deepseek-harness-tui-plan-view".into();
 
     let frame = dump_frame(&mut app, 120, 20);
     let cap = frame
         .lines()
-        .find(|line| line.contains("Tip"))
+        .find(|line| line.contains("copied"))
         .expect("composer cap");
 
     assert!(
@@ -152,12 +182,14 @@ fn composer_cap_persistently_shows_the_workspace() {
 fn composer_cap_preserves_the_workspace_tail_on_narrow_terminals() {
     let mut app = test_app();
     app.show_banner = false;
+    // The box (cap row) shows only with a dock or a transient tip.
+    app.show_tip("copied");
     app.cfg.workspace = "/work/acme/very-long-directory-name/deepseek-harness".into();
 
     let frame = dump_frame(&mut app, 60, 20);
     let cap = frame
         .lines()
-        .find(|line| line.contains("Tip"))
+        .find(|line| line.contains("copied"))
         .expect("composer cap");
 
     assert!(cap.contains("· …/deepseek-harness"), "{cap}");
@@ -167,13 +199,15 @@ fn composer_cap_preserves_the_workspace_tail_on_narrow_terminals() {
 fn composer_cap_shows_git_branch_after_the_project_path() {
     let mut app = test_app();
     app.show_banner = false;
+    // The box (cap row) shows only with a dock or a transient tip.
+    app.show_tip("copied");
     app.cfg.workspace = "/work/acme/martty".into();
     app.git_branch = Some("ui-tweak".into());
 
     let frame = dump_frame(&mut app, 120, 20);
     let cap = frame
         .lines()
-        .find(|line| line.contains("Tip"))
+        .find(|line| line.contains("copied"))
         .expect("composer cap");
     assert!(cap.contains("· /work/acme/martty:ui-tweak"), "{cap}");
 
@@ -182,7 +216,7 @@ fn composer_cap_shows_git_branch_after_the_project_path() {
     let frame = dump_frame(&mut app, 120, 20);
     let cap = frame
         .lines()
-        .find(|line| line.contains("Tip"))
+        .find(|line| line.contains("copied"))
         .expect("composer cap");
     assert!(cap.contains("· /work/acme/martty"), "{cap}");
     assert!(!cap.contains("martty:"), "{cap}");
@@ -192,13 +226,15 @@ fn composer_cap_shows_git_branch_after_the_project_path() {
 fn composer_cap_drops_git_branch_on_narrow_terminals() {
     let mut app = test_app();
     app.show_banner = false;
+    // The box (cap row) shows only with a dock or a transient tip.
+    app.show_tip("copied");
     app.cfg.workspace = "/work/acme/martty".into();
     app.git_branch = Some("a-long-branch-name".into());
 
     let frame = dump_frame(&mut app, 60, 20);
     let cap = frame
         .lines()
-        .find(|line| line.contains("Tip"))
+        .find(|line| line.contains("copied"))
         .expect("composer cap");
     assert!(
         !cap.contains(":a-long-branch-name"),
@@ -1013,6 +1049,8 @@ fn plugin_agent_navigation_sits_above_composer_meta_with_general_theme_tokens() 
 
     let mut app = test_app();
     app.show_banner = false;
+    // The shared card (box) shows with a transient tip.
+    app.show_tip("copied");
     app.subagents.push(crate::app::SubagentView {
         id: "child-1".into(),
         parent: "dsh-test".into(),
@@ -3486,6 +3524,8 @@ fn composer_top_border_drags_to_resize_and_clamps() {
     use ratatui::Terminal;
     let mut app = test_app();
     app.show_banner = false;
+    // The box (cap row) shows only with a dock or a transient tip.
+    app.show_tip("copied");
     let (ctl, _commands) = crate::controller::tests::test_controller();
     let backend = TestBackend::new(100, 34);
     let mut terminal = Terminal::new(backend).expect("test terminal");
@@ -3535,6 +3575,8 @@ fn composer_border_hover_highlights_the_cap_row() {
     use ratatui::Terminal;
     let mut app = test_app();
     app.show_banner = false;
+    // The box (cap row) shows only with a dock or a transient tip.
+    app.show_tip("copied");
     let (ctl, _commands) = crate::controller::tests::test_controller();
     let backend = TestBackend::new(100, 34);
     let mut terminal = Terminal::new(backend).expect("test terminal");
@@ -3576,6 +3618,8 @@ fn composer_border_drag_does_not_place_the_caret() {
     use ratatui::Terminal;
     let mut app = test_app();
     app.show_banner = false;
+    // The box (cap row) shows only with a dock or a transient tip.
+    app.show_tip("copied");
     let (ctl, _commands) = crate::controller::tests::test_controller();
     app.input.set("hello".into());
     let backend = TestBackend::new(100, 34);
@@ -3602,6 +3646,8 @@ fn composer_border_survives_a_full_draft() {
     use ratatui::Terminal;
     let mut app = test_app();
     app.show_banner = false;
+    // The box (cap row) shows only with a dock or a transient tip.
+    app.show_tip("copied");
     let (ctl, _commands) = crate::controller::tests::test_controller();
     // Fill the well: auto height 4 rows, well 3 rows × ~96 columns.
     app.input.set(" word".repeat(60));
@@ -3688,6 +3734,8 @@ fn prompt_jump_button_sits_at_the_corner_and_hovers() {
     use ratatui::Terminal;
     let mut app = test_app();
     app.show_banner = false;
+    // The box (cap row) shows only with a dock or a transient tip.
+    app.show_tip("copied");
     let (ctl, _commands) = crate::controller::tests::test_controller();
     let backend = TestBackend::new(100, 34);
     let mut terminal = Terminal::new(backend).expect("test terminal");
@@ -3735,6 +3783,8 @@ fn composer_border_highlight_paints_while_dragging() {
     use ratatui::Terminal;
     let mut app = test_app();
     app.show_banner = false;
+    // The box (cap row) shows only with a dock or a transient tip.
+    app.show_tip("copied");
     let (ctl, _commands) = crate::controller::tests::test_controller();
     let backend = TestBackend::new(100, 34);
     let mut terminal = Terminal::new(backend).expect("test terminal");
@@ -3771,6 +3821,8 @@ fn composer_border_redrag_to_the_same_height_is_a_noop() {
     use ratatui::Terminal;
     let mut app = test_app();
     app.show_banner = false;
+    // The box (cap row) shows only with a dock or a transient tip.
+    app.show_tip("copied");
     let (ctl, _commands) = crate::controller::tests::test_controller();
     let backend = TestBackend::new(100, 34);
     let mut terminal = Terminal::new(backend).expect("test terminal");

@@ -240,8 +240,8 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     // Composer card: one rounded box wrapping the cap row (dock / tip /
     // · workspace title) and the native input surface (input well on top,
     // one meta row — run state + mode/permission chips + model — at the
-    // bottom). The old shortcut-hints row is gone (the tip banner and
-    // /keys carry that).
+    // bottom). The box appears only while the cap row has a dock or a
+    // transient tip; otherwise the borderless composer is drawn.
     let child_view = app.active_subagent.is_some();
     let approval_h = if !child_view && !app.pending_cordis_approvals.is_empty() && main.height >= 12
     {
@@ -253,12 +253,18 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     // This row is intentionally left untouched so the canvas/background
     // shows through instead of becoming another panel-colored separator.
     let gap_h = if child_view { 0 } else { 1 };
-    // Exactly one cap row tops the box (the `╭ … ─╮` border line). The
-    // plugin input dock (plan-view's PLAN summary) wins the row when it
-    // has nodes; otherwise the tip line carries it. The row is worth
-    // keeping down to 10 rows tall — below that (chat would drop under
-    // ~5 rows) the borderless fallback takes over instead.
-    let cap_h = if !child_view && main.height >= 10 {
+    let mut input_dock_body_h = input_dock_body_height(app, main.width, main.height, child_view);
+    // Exactly one cap row tops the box (the `╭ … ─╮` border line). It is
+    // there only while it has something to say: the plugin input dock
+    // (plan-view's PLAN summary) when it has nodes, otherwise a transient
+    // action-feedback tip. With neither, the cap row takes no space and
+    // the borderless composer is drawn. The row is worth keeping down to
+    // 10 rows tall — below that (chat would drop under ~5 rows) the
+    // borderless fallback takes over instead.
+    let cap_wanted = app.tip.is_some()
+        || input_dock_body_h > 0
+        || slot_has_nodes(app, "conversation.input.dock");
+    let cap_h = if !child_view && cap_wanted && main.height >= 10 {
         1
     } else {
         0
@@ -275,7 +281,10 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     // the box when the terminal is tall enough.
     let composer_dock_h = composer_dock_height(app, main.height, child_view);
     let navigation_dock_h = navigation_dock_height(app, main.height);
-    let mut input_dock_body_h = input_dock_body_height(app, main.width, main.height, child_view);
+    if cap_h == 0 {
+        // The dock body renders inside the box only.
+        input_dock_body_h = 0;
+    }
     let mut queue_shelf_h = queue_shelf_height(app, main.height, child_view);
     // A full queue shelf, a tall input dock and an expanded draft can outgrow
     // a short terminal. Compress the flexible rows *before* laying anything
@@ -412,11 +421,14 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         draw_composer(f, app, composer, pet_pad, navigation_dock_h);
     }
     if navigation_dock_h > 0 {
-        let embedded = !child_view && cap_h > 0;
+        // Inside the composer (boxed or borderless) the rail aligns with
+        // the meta row; only the boxed layout draws the side borders.
+        let embedded = !child_view;
+        let bordered = embedded && cap_h > 0;
         if slot_has_nodes(app, "conversation.navigation.dock") {
-            draw_navigation_dock(f, app, navigation_dock, embedded);
+            draw_navigation_dock(f, app, navigation_dock, embedded, bordered);
         } else {
-            draw_agent_rail(f, app, navigation_dock, embedded);
+            draw_agent_rail(f, app, navigation_dock, embedded, bordered);
         }
     }
     if composer_dock_h > 0 {
@@ -1372,7 +1384,13 @@ fn draw_child_navigation(f: &mut Frame, app: &App, area: Rect) {
 /// Compact Plugin-owned navigation rail. The leading identity + active item
 /// and the final action survive first when the terminal narrows; middle
 /// entries collapse before navigation becomes ambiguous.
-fn draw_navigation_dock(f: &mut Frame, app: &mut App, area: Rect, embedded: bool) {
+fn draw_navigation_dock(
+    f: &mut Frame,
+    app: &mut App,
+    area: Rect,
+    embedded: bool,
+    bordered: bool,
+) {
     if area.width < 4 || area.height == 0 {
         return;
     }
@@ -1451,7 +1469,7 @@ fn draw_navigation_dock(f: &mut Frame, app: &mut App, area: Rect, embedded: bool
     }
 
     let border_style = Style::default().fg(theme.border);
-    let mut spans = vec![Span::styled(if embedded { "│" } else { " " }, border_style)];
+    let mut spans = vec![Span::styled(if bordered { "│" } else { " " }, border_style)];
     let mut x = 1usize;
     if !embedded {
         spans.push(Span::raw(" "));
@@ -1490,7 +1508,7 @@ fn draw_navigation_dock(f: &mut Frame, app: &mut App, area: Rect, embedded: bool
     if x < area.width.saturating_sub(1) as usize {
         spans.push(Span::raw(" "));
     }
-    spans.push(Span::styled(if embedded { "│" } else { " " }, border_style));
+    spans.push(Span::styled(if bordered { "│" } else { " " }, border_style));
 
     f.render_widget(
         Paragraph::new(Line::from(spans)).style(Style::default().bg(theme.panel)),
@@ -1498,7 +1516,7 @@ fn draw_navigation_dock(f: &mut Frame, app: &mut App, area: Rect, embedded: bool
     );
 }
 
-fn draw_agent_rail(f: &mut Frame, app: &App, area: Rect, embedded: bool) {
+fn draw_agent_rail(f: &mut Frame, app: &App, area: Rect, embedded: bool, bordered: bool) {
     let theme = app.theme;
     // The embedded borders index cells directly; a clipped rail must not be
     // able to panic in `Buffer::index_of`.
@@ -1512,13 +1530,15 @@ fn draw_agent_rail(f: &mut Frame, app: &App, area: Rect, embedded: bool) {
         area,
     );
     let content = if embedded && area.width >= 2 {
-        let border_style = Style::default().fg(theme.border).bg(theme.panel);
-        f.buffer_mut()[(area.x, area.y)]
-            .set_symbol("│")
-            .set_style(border_style);
-        f.buffer_mut()[(area.right().saturating_sub(1), area.y)]
-            .set_symbol("│")
-            .set_style(border_style);
+        if bordered {
+            let border_style = Style::default().fg(theme.border).bg(theme.panel);
+            f.buffer_mut()[(area.x, area.y)]
+                .set_symbol("│")
+                .set_style(border_style);
+            f.buffer_mut()[(area.right().saturating_sub(1), area.y)]
+                .set_symbol("│")
+                .set_style(border_style);
+        }
         Rect::new(
             area.x.saturating_add(1),
             area.y,
@@ -2644,35 +2664,17 @@ fn draw_selection_overlay(f: &mut Frame, app: &App, inner: Rect, start: usize) {
     }
 }
 
+/// Transient action feedback (App::show_tip) on the cap row; empty when
+/// no tip is active.
 fn tip_line(app: &App) -> Line<'static> {
-    let theme = app.theme;
-    let transient = app.tip.is_some();
-    let text = match &app.tip {
-        Some((t, _)) => t.clone(),
-        None => app.locale.ambient_tip(app.ambient_tip_idx).to_string(),
-    };
-
-    let mut spans: Vec<Span> = vec![Span::raw(" ")];
-    if transient {
-        // Action feedback reads brighter than the rotating hints.
-        spans.push(Span::styled(text, Style::default().fg(theme.fg)));
-    } else {
-        spans.push(Span::styled(
-            app.locale.tr("Tip", "提示").to_string(),
-            Style::default()
-                .fg(theme.brand_soft)
-                .add_modifier(Modifier::BOLD),
-        ));
-        // Rotating hints read a tier below the chat body text above — the
-        // banner is furniture, not content. Gray-blue keeps it on-brand.
-        spans.push(Span::styled(
-            format!(" · {text}"),
-            Style::default().fg(theme.hint),
-        ));
+    match &app.tip {
+        Some((text, _)) => Line::from(vec![
+            Span::raw(" "),
+            Span::styled(text.clone(), Style::default().fg(app.theme.fg)),
+            Span::raw(" "),
+        ]),
+        None => Line::default(),
     }
-    spans.push(Span::raw(" "));
-
-    Line::from(spans)
 }
 
 fn compact_workspace(path: &str, max_width: usize) -> String {
@@ -2813,8 +2815,8 @@ fn draw_composer_box(
     let dock_line = dock_sections
         .as_ref()
         .map(|sections| compact_input_dock_sections_line(sections, &theme));
-    // The dock (PLAN summary) owns the single cap row; the tip line only
-    // appears when no dock is present.
+    // The dock (PLAN summary) owns the single cap row; a transient tip
+    // only appears when no dock is present.
     let title = ellipsize_line(
         dock_line.clone().unwrap_or_else(|| tip_line(app)),
         title_budget,
