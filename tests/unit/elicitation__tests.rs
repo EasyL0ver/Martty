@@ -268,7 +268,7 @@ fn url_elicitation_is_a_fieldless_form() {
 }
 
 #[test]
-fn fieldless_form_keys_ctrl_c_and_inert_chars() {
+fn fieldless_form_keys_ctrl_c_is_not_an_answer() {
     let request: CreateElicitationRequest = serde_json::from_value(json!({
         "mode": "url",
         "sessionId": "s1",
@@ -279,9 +279,10 @@ fn fieldless_form_keys_ctrl_c_and_inert_chars() {
     .expect("request");
     let form = form_from_request(&request).expect("url form");
     let mut state = ElicitationFormState::new(form);
-    // ctrl+c cancels; shift/alt modified c does not; other keys are inert.
+    // Only Esc cancels: ctrl+c (any modifiers) and other keys are inert here;
+    // the app routes plain ctrl+c to its normal clear/quit handling.
     let reply = state.handle_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
-    assert_eq!(reply, Some(ElicitationReply::Cancelled));
+    assert_eq!(reply, None);
     let reply = state.handle_key(KeyEvent::new(
         KeyCode::Char('c'),
         KeyModifiers::CONTROL | KeyModifiers::SHIFT,

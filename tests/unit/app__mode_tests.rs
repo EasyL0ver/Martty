@@ -5316,6 +5316,76 @@ fn acp_permission_ask_esc_cancels() {
 }
 
 #[test]
+fn acp_permission_ask_ctrl_c_does_not_answer_and_quits() {
+    let (mut app, ctl, _rx) = test_app();
+    app.input.clear();
+    let (tx, mut rx) = tokio::sync::oneshot::channel();
+    app.handle(
+        AppEvent::PermissionAsk {
+            session_id: "dsh-test".into(),
+            title: "bash".into(),
+            options: ask_options(),
+            reply: tx,
+        },
+        &ctl,
+    );
+    // ctrl+shift+c (copy) is not an answer either.
+    app.handle_key(
+        KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL | KeyModifiers::SHIFT),
+        &ctl,
+    );
+    assert!(app.permission_ask.is_some());
+    app.handle_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL), &ctl);
+    assert!(app.permission_ask.is_some(), "ctrl+c does not cancel the ask");
+    assert!(!app.quit, "the first ctrl+c arms the quit chord");
+    assert!(app.ctrl_c_armed.is_some());
+    app.handle_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL), &ctl);
+    assert!(app.quit, "ctrl+c keeps its normal double-press quit");
+    assert!(
+        rx.try_recv().is_err(),
+        "ctrl+c never sends a permission reply"
+    );
+}
+
+#[test]
+fn acp_elicitation_ctrl_c_does_not_answer_and_quits() {
+    use crate::elicitation::{ElicitationField, ElicitationFieldKind, ElicitationForm};
+    let (mut app, ctl, _rx) = test_app();
+    app.input.clear();
+    let (tx, mut rx) = tokio::sync::oneshot::channel();
+    app.handle(
+        AppEvent::ElicitationAsk {
+            session_id: Some("dsh-test".into()),
+            form: ElicitationForm {
+                url: None,
+                message: "The agent needs your input.".into(),
+                fields: vec![ElicitationField {
+                    name: "question_0".into(),
+                    custom_name: None,
+                    title: "Name".into(),
+                    description: None,
+                    required: true,
+                    secret: false,
+                    kind: ElicitationFieldKind::Text { default: None },
+                }],
+            },
+            reply: tx,
+        },
+        &ctl,
+    );
+    assert!(app.elicitation_ask.is_some());
+    app.handle_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL), &ctl);
+    assert!(app.elicitation_ask.is_some(), "ctrl+c does not cancel the form");
+    assert!(!app.quit);
+    app.handle_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL), &ctl);
+    assert!(app.quit, "ctrl+c keeps its normal double-press quit");
+    assert!(rx.try_recv().is_err(), "ctrl+c never sends an elicitation reply");
+    // Esc still cancels.
+    app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), &ctl);
+    assert!(app.elicitation_ask.is_none());
+}
+
+#[test]
 fn acp_elicitation_form_opens_and_returns_the_selected_value() {
     use crate::elicitation::{
         ElicitationField, ElicitationFieldKind, ElicitationForm, ElicitationOption,

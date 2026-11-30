@@ -6475,6 +6475,20 @@ impl App {
             }
         }
 
+        // Plain Ctrl+C never answers an ask: only Esc cancels a permission
+        // ask, an elicitation or the auth form. Ctrl+C keeps its normal
+        // clear-draft / double-press quit behavior while one is open.
+        if (self.elicitation_ask.is_some()
+            || self.auth_form.is_some()
+            || self.permission_ask.is_some())
+            && key.code == KeyCode::Char('c')
+            && key.modifiers.contains(KeyModifiers::CONTROL)
+            && !key.modifiers.intersects(KeyModifiers::SHIFT | KeyModifiers::ALT)
+        {
+            self.handle_ctrl_c(ctl);
+            return;
+        }
+
         // Standard ACP form elicitation is the top-most modal.
         if self.elicitation_ask.is_some() {
             self.handle_elicitation_key(key);
@@ -7086,10 +7100,8 @@ impl App {
             .map(|ask| ask.options.len().max(1))
             .unwrap_or(1);
         match key.code {
+            // Only Esc cancels; Ctrl+C is routed to the quit chord in handle_key.
             KeyCode::Esc => self.finish_permission_ask(PermissionAskReply::Cancelled),
-            KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                self.finish_permission_ask(PermissionAskReply::Cancelled);
-            }
             KeyCode::Up => {
                 if let Some(ask) = &mut self.permission_ask {
                     ask.sel = ask.sel.checked_sub(1).unwrap_or(n - 1);

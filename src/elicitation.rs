@@ -439,30 +439,17 @@ impl ElicitationFormState {
     pub fn handle_key(&mut self, key: KeyEvent) -> Option<ElicitationReply> {
         if self.fields.is_empty() {
             // A fieldless request (URL elicitation) has nothing to validate:
-            // Enter accepts, Esc/ctrl+c cancels; all other keys are inert.
+            // Enter accepts, Esc cancels; all other keys are inert.
             return match key.code {
                 KeyCode::Enter => Some(ElicitationReply::Accepted(BTreeMap::new())),
                 KeyCode::Esc => Some(ElicitationReply::Cancelled),
-                KeyCode::Char('c')
-                    if key
-                        .modifiers
-                        .contains(KeyModifiers::CONTROL)
-                        && !key.modifiers.intersects(KeyModifiers::SHIFT | KeyModifiers::ALT) =>
-                {
-                    Some(ElicitationReply::Cancelled)
-                }
                 _ => None,
             };
         }
-        if key.code == KeyCode::Esc
-            || (key.code == KeyCode::Char('c')
-                && key
-                    .modifiers
-                    .contains(KeyModifiers::CONTROL)
-                && !key.modifiers.intersects(KeyModifiers::SHIFT | KeyModifiers::ALT))
-        {
-            // Only plain ctrl+c cancels the form; ctrl+shift+c (copy
-            // selection) and other chorded variants must not wipe input.
+        if key.code == KeyCode::Esc {
+            // Only Esc cancels the form. Ctrl+C is not an answer: the app
+            // routes it to its normal clear/quit handling, and chorded
+            // variants (ctrl+shift+c copy) must not wipe input.
             return Some(ElicitationReply::Cancelled);
         }
         if key.code == KeyCode::BackTab {

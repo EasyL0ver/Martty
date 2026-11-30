@@ -9,6 +9,13 @@ All notable changes to this project are documented here. The project follows
 
 - Remove the rotating `Tip · …` hints from the composer. The composer's top border row (cap row) now appears only while a plugin input dock or a transient action message is shown; otherwise the borderless composer is drawn.
 
+### Changed
+
+- Ctrl+C no longer cancels a permission ask, an elicitation / ask form or the
+  auth credential form. Only Esc cancels them; Ctrl+C keeps its normal
+  behavior (clear the draft, then a double press quits Martty) while an ask is
+  open. Ctrl+Shift+C still copies the selection.
+
 ### Fixed
 
 - Keep assistant replies in chronological order when replaying ACP history without message-final metadata.
