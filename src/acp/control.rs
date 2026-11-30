@@ -11,6 +11,9 @@ pub(super) enum ControlFinish {
     Setup {
         result: SetupResult,
         requester: Option<String>,
+        /// golem: a successful `session/load` whose paint hold the receiver
+        /// releases after the bind (see `restore_session`).
+        replay: bool,
     },
     Authenticated {
         method: AuthMethodInfo,
@@ -713,7 +716,7 @@ async fn run_control(
                         notice,
                     )
                 });
-            let _ = done.send(ControlFinish::Setup { result, requester });
+            let _ = done.send(ControlFinish::Setup { result, requester, replay: false });
         }
         Cmd::ForkSession {
             source_session_id, ..
@@ -748,7 +751,7 @@ async fn run_control(
                 },
                 Err(err) => Err(AcpError::new(-32603, format!("session/fork: {err}"))),
             };
-            let _ = done.send(ControlFinish::Setup { result, requester });
+            let _ = done.send(ControlFinish::Setup { result, requester, replay: false });
         }
         // `session/close` (issue #146): the agent cancels the session's
         // ongoing work and frees its resources. The tab is already gone —
@@ -837,6 +840,7 @@ async fn run_control(
             let sid = SessionId::new(id.clone());
             let restored = restore_session(
                 &cx,
+                &bus,
                 sid.clone(),
                 &cwd,
                 load_session,
@@ -845,9 +849,10 @@ async fn run_control(
                 &directories,
             )
             .await;
+            let replay = matches!(restored, Ok((_, false)));
             let result = restored
                 .map(|(setup, resumed)| (sid, setup, Some(restore_notice(&id, resumed))));
-            let _ = done.send(ControlFinish::Setup { result, requester: None });
+            let _ = done.send(ControlFinish::Setup { result, requester: None, replay });
         }
         Cmd::QueueSnapshot { snapshot } => {
             let items = snapshot

@@ -162,3 +162,97 @@ fn receive_batches_yield_with_backlog_and_preserve_every_event() {
     }
     assert_eq!(texts, (0..600).map(|n| n.to_string()).collect::<Vec<_>>());
 }
+
+fn replay_app() -> (App, Controller) {
+    let root = std::env::temp_dir().join(format!("dsh-replay-{}", std::process::id()));
+    let cfg = RuntimeConfig {
+        bin: "demo".into(),
+        cordis: "demo".into(),
+        workspace: root.to_string_lossy().into_owned(),
+        session_root: root.to_string_lossy().into_owned(),
+        provider: "deepseek-official".into(),
+        model: "deepseek-flash".into(),
+        max_tokens: None,
+        base_url: None,
+        api_key: None,
+        additional_directories: Vec::new(),
+    };
+    let (tx, _rx) = mpsc::channel::<AppEvent>();
+    let ctl = Controller::start(cfg.clone(), true, None, tx.clone());
+    let app = App::new(None, cfg, "s1".into(), true, false, tx);
+    (app, ctl)
+}
+
+fn replay_event(n: usize) -> AppEvent {
+    let session = "s1".to_string();
+    AppEvent::Ui(match n % 3 {
+        0 => events::UiEvent::UserMessage { session, text: format!("question {n}") },
+        1 => events::UiEvent::ToolCall {
+            session, call_id: format!("call-{n}"), name: "bash".into(), arguments: "{}".into(),
+        },
+        _ => events::UiEvent::TextDelta { session, text: format!("answer {n}") },
+    })
+}
+
+#[test]
+fn session_load_replay_paints_once_when_the_answer_lands_at_the_bottom() {
+    let (mut app, ctl) = replay_app();
+    let start = Instant::now();
+    let mut frames = FramePacer::new(start);
+    frames.painted(start);
+    app.needs_redraw = false;
+    app.handle(AppEvent::Ctl(crate::bus::CtlEvent::HistoryReplay { active: true }), &ctl);
+    // A wheel flick on the blank screen while the history streams in.
+    app.scroll_up = 7;
+
+    let (_tx, rx) = mpsc::channel::<AppEvent>();
+    let mut painted = 0;
+    for n in 0..300 {
+        let now = start + Duration::from_millis(5 * n as u64);
+        let (batch, immediate) = collect_event_batch(replay_event(n), &rx);
+        for ev in batch {
+            app.handle(ev, &ctl);
+        }
+        frames.immediate |= immediate && app.needs_redraw;
+        if frames.ready(now, paint_pending(&app, now)) {
+            painted += 1;
+            frames.painted(now);
+            app.needs_redraw = false;
+        }
+        assert_eq!(frames.wait(now, paint_pending(&app, now)), IDLE_WAIT, "no busy loop while held");
+    }
+    assert_eq!(painted, 0, "replayed updates, tool calls included, must not paint one by one");
+
+    app.handle(AppEvent::Ctl(crate::bus::CtlEvent::HistoryReplay { active: false }), &ctl);
+    let end = start + Duration::from_millis(1500);
+    assert!(frames.ready(end, paint_pending(&app, end)), "the answer draws the whole history at once");
+    assert_eq!(app.scroll_up, 0, "the view opens at the latest messages");
+}
+
+#[test]
+fn live_updates_without_a_load_keep_streaming_frames() {
+    let (mut app, ctl) = replay_app();
+    let now = Instant::now();
+    app.needs_redraw = false;
+    app.scroll_up = 3;
+    app.handle(replay_event(2), &ctl);
+    assert!(paint_pending(&app, now));
+    assert_eq!(app.scroll_up, 3, "live output keeps the user's scroll position");
+}
+
+#[test]
+fn replay_hold_is_bounded_and_waits_for_every_load() {
+    let (mut app, _ctl) = replay_app();
+    let start = Instant::now();
+    app.needs_redraw = true;
+    app.note_history_replay(true, start);
+    app.note_history_replay(true, start);
+    assert!(!paint_pending(&app, start));
+    app.note_history_replay(false, start);
+    assert!(!paint_pending(&app, start), "a second load is still replaying");
+    let late = start + crate::app::HISTORY_REPLAY_HOLD_MAX;
+    assert!(paint_pending(&app, late), "a load that never answers stops holding the screen");
+    app.note_history_replay(false, late);
+    app.note_history_replay(false, late);
+    assert!(paint_pending(&app, start), "extra answers do not underflow into a hold");
+}

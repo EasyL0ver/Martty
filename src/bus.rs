@@ -204,6 +204,11 @@ pub enum CtlEvent {
         /// picker may offer logout/switch (issue #160).
         auth_logout: bool,
     },
+    /// golem: a `session/load` went on the wire (`active: true`) or got its
+    /// answer (`false`). The agent replays the history as `session/update`
+    /// before it answers; the UI holds painting in between, so the replayed
+    /// transcript appears in one frame instead of scrolling past.
+    HistoryReplay { active: bool },
     /// `session/new`, `session/resume`, or `session/load` resolved; the UI must use this id.
     SessionBound {
         session_id: String,

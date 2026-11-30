@@ -9123,3 +9123,108 @@ fn windows_paths_become_file_uri_paths() {
     assert_eq!(windows_uri_path(r"\\?\UNC\srv\share\x.png"), "//srv/share/x.png");
     assert_eq!(windows_uri_path(r"\\srv\share\x.png"), "//srv/share/x.png");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn startup_load_holds_painting_until_the_replayed_history_is_bound() {
+    // golem: `--session-id` with session/load wraps the replayed history in
+    // HistoryReplay start/end. The load's own hold ends after the bind; the
+    // startup hold around it ends after Ready, so the UI's single frame
+    // already shows the bound, idle session.
+    use agent_client_protocol::schema::v1::{InitializeResponse, LoadSessionResponse};
+    use std::time::{Duration, Instant};
+
+    let agent = Agent
+        .builder()
+        .name("load-mock")
+        .on_receive_request(
+            async move |init: InitializeRequest, responder, _cx| {
+                responder.respond(serde_json::from_value::<InitializeResponse>(json!({
+                    "protocolVersion": init.protocol_version,
+                    "agentInfo": {"name": "load-mock", "version": "0"},
+                    "agentCapabilities": {"loadSession": true}
+                }))
+                .expect("init response"))
+            },
+            on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |_load: LoadSessionRequest, responder, cx| {
+                for (kind, text) in [
+                    ("user_message_chunk", "old question"),
+                    ("agent_message_chunk", "old reply"),
+                    ("user_message_chunk", "second question"),
+                ] {
+                    let _ = cx.send_notification(UntypedMessage::new(
+                        "session/update",
+                        json!({"sessionId": "old", "update": {
+                            "sessionUpdate": kind,
+                            "content": {"type": "text", "text": text}}}),
+                    ).expect("session/update notification"));
+                }
+                responder.respond(serde_json::from_value::<LoadSessionResponse>(json!({})).unwrap())
+            },
+            on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |_request: UntypedMessage, responder, _cx| responder.respond(json!({})),
+            on_receive_request!(),
+        );
+    let cfg = RuntimeConfig {
+        bin: "demo".into(), cordis: "demo".into(), workspace: "/tmp".into(),
+        session_root: "/tmp".into(), provider: "deepseek-official".into(),
+        model: "deepseek-flash".into(), max_tokens: None, base_url: None,
+        api_key: None, additional_directories: Vec::new(),
+    };
+    let (bus_tx, bus_rx) = std::sync::mpsc::channel();
+    let (cmd_tx, cmd_rx) = std::sync::mpsc::channel();
+    let carry = ConnectCarry::new(spawn_cmd_bridge(cmd_rx)).with_startup_session(Some("old".into()));
+    let client = tokio::spawn(async move { connect(agent, cfg, bus_tx, carry, false).await.map(|_| ()) });
+
+    let mut seen: Vec<String> = Vec::new();
+    let mut open = 0usize;
+    let deadline = Instant::now() + Duration::from_secs(4);
+    while Instant::now() < deadline {
+        match bus_rx.recv_timeout(Duration::from_millis(20)) {
+            Ok(AppEvent::Ctl(CtlEvent::HistoryReplay { active })) => {
+                seen.push(format!("replay:{active}"));
+                if active {
+                    open += 1;
+                } else {
+                    open -= 1;
+                    if open == 0 {
+                        break;
+                    }
+                }
+            }
+            Ok(AppEvent::Ctl(CtlEvent::SessionBound { session_id, .. })) => {
+                seen.push(format!("bound:{session_id}"));
+            }
+            Ok(AppEvent::Ctl(CtlEvent::Ready { .. })) => seen.push("ready".into()),
+            Ok(event) => {
+                let text = match event {
+                    AppEvent::Rpc { params, .. } => params.to_string(),
+                    AppEvent::Ui(ui) => format!("{ui:?}"),
+                    _ => String::new(),
+                };
+                for marker in ["old question", "old reply", "second question"] {
+                    if text.contains(marker) {
+                        seen.push(marker.to_string());
+                    }
+                }
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            Err(err) => panic!("{err}"),
+        }
+    }
+    assert_eq!(
+        seen,
+        [
+            "replay:true", "replay:true", "old question", "old reply", "second question",
+            "bound:old", "replay:false", "ready", "replay:false",
+        ],
+        "history replays inside the hold and the hold ends after the bind and Ready"
+    );
+
+    let _ = cmd_tx.send(Cmd::Shutdown);
+    let _ = client.await;
+}

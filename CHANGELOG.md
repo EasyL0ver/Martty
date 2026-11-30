@@ -8,6 +8,7 @@ All notable changes to this project are documented here. The project follows
 ### Fixed
 
 - Keep assistant replies in chronological order when replaying ACP history without message-final metadata.
+- Draw a `session/load` history replay once, at the latest messages, instead of scrolling through every replayed update.
 
 ## [0.3.3] - 2026-10-17
 

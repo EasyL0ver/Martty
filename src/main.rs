@@ -359,6 +359,12 @@ impl FramePacer {
     }
 }
 
+/// golem: a frame is due when the app changed and no `session/load`
+/// history replay holds painting (App::paint_held).
+fn paint_pending(app: &App, now: Instant) -> bool {
+    app.needs_redraw && !app.paint_held(now)
+}
+
 fn collect_event_batch(first: AppEvent, rx: &mpsc::Receiver<AppEvent>) -> (Vec<AppEvent>, bool) {
     let mut immediate = event_requires_immediate_frame(&first);
     let mut batch = Vec::new();
@@ -623,7 +629,7 @@ fn main() -> Result<()> {
             if app.harness_switch_in_progress() {
                 let _ = repair_tui_raw_mode();
             }
-            if frames.ready(Instant::now(), app.needs_redraw) {
+            if frames.ready(Instant::now(), paint_pending(&app, Instant::now())) {
                 // One atomic frame. Synchronized updates (DECSET 2026) make
                 // supporting terminals apply the whole frame without tearing.
                 // The caret itself is painted as buffer cells (ui::paint_caret)
@@ -682,10 +688,10 @@ fn main() -> Result<()> {
             // frames.immediate).
             let event_wait = if app.harness_switch_in_progress() {
                 frames
-                    .wait(Instant::now(), app.needs_redraw)
+                    .wait(Instant::now(), paint_pending(&app, Instant::now()))
                     .min(Duration::from_millis(10))
             } else {
-                frames.wait(Instant::now(), app.needs_redraw)
+                frames.wait(Instant::now(), paint_pending(&app, Instant::now()))
             };
             match bus_rx.recv_timeout(event_wait) {
                 Ok(ev) => {

@@ -1310,6 +1310,7 @@ async fn restore_prompt_session(
     let sid = SessionId::new(id.to_string());
     match restore_session(
         cx,
+        bus,
         sid.clone(),
         cwd,
         load_session,
@@ -1324,6 +1325,9 @@ async fn restore_prompt_session(
             apply_setup(&setup, Some(id), surface, bus);
             if !methods.is_empty() {
                 emit_auth(bus, configured_snapshot(methods.to_vec(), selected));
+            }
+            if !resumed {
+                end_history_replay(bus);
             }
             Ok(Some(sid))
         }
@@ -1635,8 +1639,15 @@ fn resume_session_request(
 /// back to `session/load` on a non-auth failure), else `session/load`.
 /// Returns the setup snapshot and whether the session was resumed (no
 /// transcript replay) rather than loaded.
+///
+/// golem: a load holds UI painting while the agent replays the history
+/// (`CtlEvent::HistoryReplay`). A failed load releases the hold here; after
+/// a successful load (`resumed == false`) the caller releases it with
+/// [`end_history_replay`] once the bind and setup are on the bus, so the
+/// first frame already shows the bound session.
 async fn restore_session(
     cx: &ConnectionTo<Agent>,
+    bus: &Sender<AppEvent>,
     sid: SessionId,
     cwd: &std::path::Path,
     load_session: bool,
@@ -1655,10 +1666,24 @@ async fn restore_session(
             Err(_) => {}
         }
     }
-    cx.send_request(load_session_request(sid, cwd, additional_directories, directories))
+    // The history arrives as session/update before the answer.
+    let _ = bus.send(AppEvent::Ctl(CtlEvent::HistoryReplay { active: true }));
+    let loaded = cx
+        .send_request(load_session_request(sid, cwd, additional_directories, directories))
         .block_task_setup_deadline()
-        .await
-        .map(|loaded| (serde_json::to_value(loaded).unwrap_or(Value::Null), false))
+        .await;
+    match loaded {
+        Ok(loaded) => Ok((serde_json::to_value(loaded).unwrap_or(Value::Null), false)),
+        Err(err) => {
+            end_history_replay(bus);
+            Err(err)
+        }
+    }
+}
+
+/// golem: release the paint hold a successful `session/load` started.
+fn end_history_replay(bus: &Sender<AppEvent>) {
+    let _ = bus.send(AppEvent::Ctl(CtlEvent::HistoryReplay { active: false }));
 }
 
 fn restore_notice(id: &str, resumed: bool) -> String {
@@ -3095,6 +3120,14 @@ where
                 // `pending` / `parked` / `session_auth_pending` came in via
                 // `ConnectCarry` and survive a transport respawn.
                 let mut setup_failed = false;
+                // golem: keep the restored history off screen until Ready also
+                // cleared the "starting runtime" state, so the first frame
+                // after the load is the final one. Nests around the load's
+                // own hold (restore_session).
+                let startup_restore = startup_session.is_some();
+                if startup_restore {
+                    let _ = bus.send(AppEvent::Ctl(CtlEvent::HistoryReplay { active: true }));
+                }
                                 match open_prompt_session(
                     &cx,
                     startup_session.as_deref(),
@@ -3139,6 +3172,9 @@ where
                 }
                 if !setup_failed {
                     let _ = bus.send(AppEvent::Ctl(CtlEvent::Ready { server: agent_name }));
+                }
+                if startup_restore {
+                    end_history_replay(&bus);
                 }
                 }
                 let (prompt_done_tx, mut prompt_done_rx) =
@@ -3952,7 +3988,7 @@ where
                         Some(finish) = control_done_rx.recv(), if active_plugin_operation.is_none() => {
                             match finish {
                                 ControlFinish::SessionOperationDone { session_id } => controls.settled(&session_id),
-                                ControlFinish::Setup { result, requester } => match result {
+                                ControlFinish::Setup { result, requester, replay } => match result {
                                     Ok((sid, setup, notice)) => {
                                         bind_session(&mut sessions, &mut current, &mut pending, sid.clone());
                                         startup_session = None;
@@ -3967,6 +4003,7 @@ where
                                             }));
                                         } else { emit_session_bound(&bus, &sid, notice); }
                                         apply_setup(&setup, Some(&sid.0), &surface, &bus);
+                                        if replay { end_history_replay(&bus); }
                                     }
                                     Err(err) => {
                                         let message = acp_error_message(&err);

@@ -53,6 +53,8 @@ pub(crate) const PROMPT_FLASH_TTL: Duration = Duration::from_secs(5);
 /// cadence). Catches checkouts done by the agent or in another terminal;
 /// `!git checkout` in the session shell refreshes immediately instead.
 const GIT_CHECK_INTERVAL: Duration = Duration::from_secs(5);
+/// golem: longest paint hold for a `session/load` history replay.
+pub(crate) const HISTORY_REPLAY_HOLD_MAX: Duration = Duration::from_secs(10);
 
 /// Some terminal layers incorrectly wrap Kitty/CSI-u key reports in
 /// bracketed-paste markers. Crossterm then exposes the key bytes as a paste,
@@ -1655,6 +1657,10 @@ pub struct App {
     /// alone): the send path stays open because `session/new` can still bind.
     pub attach_refused: bool,
     pub needs_redraw: bool,
+    /// golem: `session/load` replays still unanswered, and when the hold
+    /// gives up (see [`App::paint_held`]).
+    history_replays: usize,
+    history_replay_deadline: Instant,
 }
 
 fn ui_session(event: &crate::events::UiEvent) -> Option<&str> {
@@ -2096,6 +2102,8 @@ impl App {
             connection_error: None,
             attach_refused: false,
             needs_redraw: true,
+            history_replays: 0,
+            history_replay_deadline: Instant::now(),
         };
         app.transcript.locale = locale;
         app
@@ -3627,6 +3635,29 @@ impl App {
         }
     }
 
+    /// golem: a `session/load` started or got its answer. While one runs,
+    /// painting is held so the replayed history does not scroll past
+    /// frame by frame; the answer draws it once, at the bottom.
+    pub(crate) fn note_history_replay(&mut self, active: bool, now: Instant) {
+        if active {
+            self.history_replays += 1;
+            self.history_replay_deadline = now + HISTORY_REPLAY_HOLD_MAX;
+            return;
+        }
+        self.history_replays = self.history_replays.saturating_sub(1);
+        if self.history_replays == 0 {
+            // Wheel input during the hold was blind: show the latest turn.
+            self.scroll_up = 0;
+            self.needs_redraw = true;
+        }
+    }
+
+    /// Painting waits for a running `session/load` replay. Bounded, so a
+    /// load that never answers cannot freeze the screen.
+    pub fn paint_held(&self, now: Instant) -> bool {
+        self.history_replays > 0 && now < self.history_replay_deadline
+    }
+
     /// The attach finished and failed: no session will bind, so no queued
     /// prompt can be promoted — views must not promise "send first". An
     /// answered refusal is not "failed": the agent is attached, so a
@@ -4677,6 +4708,9 @@ impl App {
                     }
                     CtlEvent::OpenAuth => {
                         self.open_auth_surface();
+                    }
+                    CtlEvent::HistoryReplay { active } => {
+                        self.note_history_replay(active, Instant::now());
                     }
                     CtlEvent::AgentCaps {
                         load_session,
