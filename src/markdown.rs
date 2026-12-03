@@ -1405,6 +1405,42 @@ fn wrap_segments(segs: Vec<Seg>, width: usize) -> Vec<Line<'static>> {
     out
 }
 
+/// Word-wrap styled spans to `width` cells without markdown parsing. A
+/// `'\n'` inside a span starts a new row; styles survive the breaks. Always
+/// returns at least one (possibly empty) row.
+pub fn wrap_spans(spans: Vec<Span<'static>>, width: usize) -> Vec<Line<'static>> {
+    let mut rows: Vec<Vec<Seg>> = vec![Vec::new()];
+    for span in spans {
+        let style = span.style;
+        for (k, part) in span.content.split('\n').enumerate() {
+            let part = part.trim_end_matches('\r');
+            if k > 0 {
+                rows.push(Vec::new());
+            }
+            if !part.is_empty() {
+                rows.last_mut().expect("a row").push(Seg {
+                    text: expand_tabs(part),
+                    style,
+                });
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for segs in rows {
+        let wrapped = wrap_segments(segs, width);
+        if wrapped.is_empty() {
+            out.push(Line::default());
+        } else {
+            out.extend(wrapped);
+        }
+    }
+    out
+}
+
+fn expand_tabs(s: &str) -> String {
+    s.replace('\t', "    ")
+}
+
 fn trim_trailing_space(line: &mut Vec<Span>, w: &mut usize) {
     while let Some(last) = line.last() {
         if last.content.chars().all(|c| c == ' ') {

@@ -3741,6 +3741,7 @@ fn draw_permission_ask(f: &mut Frame, app: &App, screen: Rect) {
 
 fn draw_elicitation_form(f: &mut Frame, app: &mut App, screen: Rect) {
     let theme = app.theme;
+    let tone = app.tone_mode;
     // The auth credential form reuses this renderer — same modal chrome,
     // with `secret` vars masked. The ACP elicitation ask wins when both
     // are somehow up (issue #160).
@@ -3754,39 +3755,54 @@ fn draw_elicitation_form(f: &mut Frame, app: &mut App, screen: Rect) {
             return;
         };
     let content_width = screen.width.saturating_sub(10).clamp(28, 74) as usize;
+    let cap_w = screen.width.saturating_sub(4).max(24);
+    let w = (content_width as u16 + 4).min(cap_w);
+    // Every text row wraps to the box (two spare columns inside the border),
+    // so no part of a long question is cut off at the right edge.
+    let text_w = (w as usize).saturating_sub(4).max(8);
+    // Rows the box may take: the screen minus a margin, then the border.
+    let budget = screen.height.saturating_sub(2) as usize;
+    let inner_budget = budget.saturating_sub(2);
     let Some(state) = form.fields.get(form.index) else {
         // A fieldless request is a URL elicitation: show the message and
         // the link so it can be opened manually (headless/SSH safe), then
         // Enter confirms / Esc cancels (issue #160).
-        let mut top = vec![
-            Line::from(Span::styled(
+        let mut lines = crate::markdown::wrap_spans(
+            vec![Span::styled(
                 form.message.clone(),
                 Style::default().fg(theme.caption),
-            )),
-            Line::default(),
-        ];
-        if let Some(url) = &form.url {
-            top.push(Line::from(Span::styled(
-                url.clone(),
-                Style::default().fg(theme.brand).add_modifier(Modifier::BOLD),
-            )));
-            top.push(Line::default());
-            top.push(Line::from(Span::styled(
-                app.locale.tr(
-                    "open the link to continue · enter done · esc cancel",
-                    "请打开链接继续 · enter 完成 · esc 取消",
-                ),
-                Style::default().fg(theme.fg_secondary),
-            )));
+            )],
+            text_w,
+        );
+        lines.push(Line::default());
+        let hint = if let Some(url) = &form.url {
+            // An over-long URL hard-breaks across rows instead of losing
+            // its tail.
+            lines.extend(crate::markdown::wrap_spans(
+                vec![Span::styled(
+                    url.clone(),
+                    Style::default().fg(theme.brand).add_modifier(Modifier::BOLD),
+                )],
+                text_w,
+            ));
+            lines.push(Line::default());
+            app.locale.tr(
+                "open the link to continue · enter done · esc cancel",
+                "请打开链接继续 · enter 完成 · esc 取消",
+            )
         } else {
-            top.push(Line::from(Span::styled(
-                app.locale.tr("enter confirm · esc cancel", "enter 确认 · esc 取消"),
+            app.locale.tr("enter confirm · esc cancel", "enter 确认 · esc 取消")
+        };
+        lines.extend(crate::markdown::wrap_spans(
+            vec![Span::styled(
+                hint.to_string(),
                 Style::default().fg(theme.fg_secondary),
-            )));
-        }
-        let cap_w = screen.width.saturating_sub(4).max(24);
-        let w = (content_width as u16 + 4).min(cap_w);
-        let h = (top.len() + 2).min(screen.height.saturating_sub(2) as usize) as u16;
+            )],
+            text_w,
+        ));
+        let max_scroll = lines.len().saturating_sub(inner_budget);
+        *ask_scroll = (*ask_scroll).min(max_scroll);
+        let h = (lines.len() + 2).min(budget) as u16;
         let x = screen.x + (screen.width.saturating_sub(w)) / 2;
         let y = screen.y + (screen.height.saturating_sub(h)) / 3;
         let area = Rect::new(x, y, w, h);
@@ -3799,32 +3815,36 @@ fn draw_elicitation_form(f: &mut Frame, app: &mut App, screen: Rect) {
             .style(Style::default().bg(theme.panel));
         let inner = block.inner(area);
         f.render_widget(block, area);
-        f.render_widget(Paragraph::new(top), inner);
+        f.render_widget(
+            Paragraph::new(lines).scroll((*ask_scroll as u16, 0)),
+            inner,
+        );
         return;
     };
-    // Fixed chrome: message + field title on top, answers pinned to the
-    // bottom. The question detail — for a plan review that is the complete
-    // plan markdown — owns a scrollable pane between them and renders
-    // through the full markdown pipeline.
-    let top = vec![
-        Line::from(Span::styled(
-            form.message.clone(),
-            Style::default().fg(theme.caption),
-        )),
-        Line::default(),
-        Line::from(Span::styled(
+    // The question — form message, field title and detail (for a plan
+    // review the complete plan markdown) — owns a scrollable pane, wrapped
+    // to the box and rendered through the markdown pipeline. The answers
+    // stay pinned below it, so a long question never hides them.
+    let mut pane: Vec<Line<'static>> = Vec::new();
+    if !form.message.trim().is_empty() {
+        pane.extend(crate::markdown::render(&form.message, &theme, tone, text_w));
+        pane.push(Line::default());
+    }
+    pane.extend(crate::markdown::wrap_spans(
+        vec![Span::styled(
             state.field.title.clone(),
             Style::default().fg(theme.fg).add_modifier(Modifier::BOLD),
-        )),
-    ];
-    let desc = state
-        .field
-        .description
-        .as_ref()
-        .map(|text| crate::markdown::render(text, &theme, app.tone_mode, content_width));
-    let mut bottom = Vec::new();
-    bottom.push(Line::default());
+        )],
+        text_w,
+    ));
+    if let Some(text) = &state.field.description {
+        pane.extend(crate::markdown::render(text, &theme, tone, text_w));
+    }
+    let mut bottom: Vec<Line<'static>> = vec![Line::default()];
     let mut field_cursor = None;
+    // Rows of the focused answer: the answer list scrolls to keep them in
+    // view when it is taller than its share of the box.
+    let mut focus_rows = 0..0;
 
     match &state.field.kind {
         crate::elicitation::ElicitationFieldKind::Single { options, .. }
@@ -3835,6 +3855,7 @@ fn draw_elicitation_form(f: &mut Frame, app: &mut App, screen: Rect) {
             );
             for (index, option) in options.iter().enumerate() {
                 let focused = index == state.cursor;
+                let start = bottom.len();
                 let mark = if multi {
                     if state.selected.get(index).copied().unwrap_or(false) {
                         "[x]"
@@ -3846,33 +3867,32 @@ fn draw_elicitation_form(f: &mut Frame, app: &mut App, screen: Rect) {
                 } else {
                     "( )"
                 };
-                let mut spans = vec![
+                let label_style = Style::default()
+                    .fg(if focused {
+                        theme.brand
+                    } else {
+                        theme.fg_secondary
+                    })
+                    .add_modifier(if focused {
+                        Modifier::BOLD
+                    } else {
+                        Modifier::empty()
+                    });
+                let prefix = vec![
                     Span::styled(
                         if focused { "▸ " } else { "  " }.to_string(),
                         Style::default().fg(theme.brand),
                     ),
-                    Span::styled(
-                        format!("{mark} {}", option.label),
-                        Style::default()
-                            .fg(if focused {
-                                theme.brand
-                            } else {
-                                theme.fg_secondary
-                            })
-                            .add_modifier(if focused {
-                                Modifier::BOLD
-                            } else {
-                                Modifier::empty()
-                            }),
-                    ),
+                    Span::styled(format!("{mark} "), label_style),
                 ];
+                let mut body = vec![Span::styled(option.label.clone(), label_style)];
                 if let Some(description) = &option.description {
-                    spans.push(Span::styled(
+                    body.push(Span::styled(
                         format!(" · {description}"),
                         Style::default().fg(theme.caption),
                     ));
                 }
-                bottom.push(Line::from(spans));
+                bottom.extend(prefixed_rows(prefix, body, text_w));
                 if option.custom && state.editing_custom {
                     let cursor_row = bottom.len();
                     let cursor_col = "      ❯ ".width()
@@ -3889,12 +3909,18 @@ fn draw_elicitation_form(f: &mut Frame, app: &mut App, screen: Rect) {
                     ]));
                     field_cursor = Some((cursor_row, cursor_col));
                 }
+                if focused {
+                    focus_rows = start..bottom.len();
+                }
             }
         }
         crate::elicitation::ElicitationFieldKind::Boolean { .. } => {
             for (index, label) in ["Yes", "No"].iter().enumerate() {
                 let focused = index == state.cursor;
                 let chosen = state.selected.get(index).copied().unwrap_or(false);
+                if focused {
+                    focus_rows = bottom.len()..bottom.len() + 1;
+                }
                 bottom.push(Line::from(vec![
                     Span::styled(
                         if focused { "▸ " } else { "  " }.to_string(),
@@ -3937,34 +3963,40 @@ fn draw_elicitation_form(f: &mut Frame, app: &mut App, screen: Rect) {
                 Span::styled(display, Style::default().fg(theme.fg)),
             ]));
             field_cursor = Some((cursor_row, cursor_col));
+            focus_rows = cursor_row..cursor_row + 1;
         }
     }
     if let Some(error) = &form.error {
         bottom.push(Line::default());
-        bottom.push(Line::from(Span::styled(
-            error.clone(),
-            Style::default().fg(theme.err),
-        )));
+        bottom.extend(crate::markdown::wrap_spans(
+            vec![Span::styled(error.clone(), Style::default().fg(theme.err))],
+            text_w,
+        ));
     }
 
-    let cap_w = screen.width.saturating_sub(4).max(24);
-    let w = (content_width as u16 + 4).min(cap_w);
-    // The pane gets whatever rows the terminal leaves after the fixed top /
-    // bottom and the border; overscroll clamps to the last content row.
-    let budget = screen.height.saturating_sub(2) as usize;
-    let base = top.len() + bottom.len() + 2;
-    let desc_len = desc.as_ref().map_or(0, Vec::len);
-    let middle_h = desc_len.min(budget.saturating_sub(base));
-    let max_scroll = if middle_h == 0 {
-        0
-    } else {
-        desc_len.saturating_sub(middle_h)
-    };
-    let scroll = (*ask_scroll).min(max_scroll) as u16;
+    // Split the rows: the answers get what they need, but the question
+    // keeps at least half the box (or all of itself when shorter). Each
+    // part scrolls on its own when it does not fit.
+    let pane_len = pane.len();
+    let bottom_len = bottom.len();
+    let bottom_h =
+        bottom_len.min(inner_budget.saturating_sub(pane_len.min(inner_budget / 2)));
+    let pane_h = pane_len.min(inner_budget.saturating_sub(bottom_h));
+    let max_scroll = pane_len.saturating_sub(pane_h);
     // Normalize the stored offset so scrolling back up starts from the
     // visible bottom (End parks at `usize::MAX` until the next draw).
     *ask_scroll = (*ask_scroll).min(max_scroll);
-    let h = (base + middle_h).min(budget) as u16;
+    let scroll = *ask_scroll as u16;
+    let bottom_off = if bottom_len > bottom_h {
+        focus_rows
+            .end
+            .saturating_sub(bottom_h)
+            .min(focus_rows.start)
+            .min(bottom_len - bottom_h)
+    } else {
+        0
+    };
+    let h = (pane_h + bottom_h + 2) as u16;
     let x = screen.x + (screen.width.saturating_sub(w)) / 2;
     let y = screen.y + (screen.height.saturating_sub(h)) / 3;
     let area = Rect::new(x, y, w, h);
@@ -3991,39 +4023,60 @@ fn draw_elicitation_form(f: &mut Frame, app: &mut App, screen: Rect) {
         .style(Style::default().bg(theme.panel));
     let inner = block.inner(area);
     f.render_widget(block, area);
-    let top_h = top.len().min(inner.height as usize);
+    let pane_h = pane_h.min(inner.height as usize) as u16;
     f.render_widget(
-        Paragraph::new(top),
-        Rect::new(inner.x, inner.y, inner.width, top_h as u16),
+        Paragraph::new(pane).scroll((scroll, 0)),
+        Rect::new(inner.x, inner.y, inner.width, pane_h),
     );
-    if let Some(lines) = desc {
-        let middle = Rect::new(
-            inner.x,
-            inner.y.saturating_add(top_h as u16),
-            inner.width,
-            middle_h as u16,
-        );
-        f.render_widget(Paragraph::new(lines).scroll((scroll, 0)), middle);
-    }
-    let bottom_h = inner.height as usize - top_h - middle_h;
     let bottom_area = Rect::new(
         inner.x,
-        inner.y.saturating_add((top_h + middle_h) as u16),
+        inner.y.saturating_add(pane_h),
         inner.width,
-        bottom_h as u16,
+        inner.height.saturating_sub(pane_h),
     );
-    f.render_widget(Paragraph::new(bottom), bottom_area);
-    if let Some((row, col)) = field_cursor.filter(|(row, _)| *row < bottom_h) {
+    f.render_widget(
+        Paragraph::new(bottom).scroll((bottom_off as u16, 0)),
+        bottom_area,
+    );
+    if let Some((row, col)) = field_cursor.filter(|(row, _)| {
+        *row >= bottom_off && *row - bottom_off < bottom_area.height as usize
+    }) {
         let caret = (
             bottom_area
                 .x
                 .saturating_add(col as u16)
                 .min(bottom_area.right().saturating_sub(1)),
-            bottom_area.y.saturating_add(row as u16),
+            bottom_area.y.saturating_add((row - bottom_off) as u16),
         );
         paint_caret(f, caret.0, caret.1);
         app.caret_cell = Some(caret);
     }
+}
+
+/// Wrap `body` after a fixed `prefix` (an answer's focus arrow and mark);
+/// continuation rows indent under the body so a long label reads as one
+/// block next to its mark.
+fn prefixed_rows(
+    prefix: Vec<Span<'static>>,
+    body: Vec<Span<'static>>,
+    width: usize,
+) -> Vec<Line<'static>> {
+    let indent: usize = prefix.iter().map(|span| span.content.width()).sum();
+    let body_w = width.saturating_sub(indent).max(8);
+    let mut out = Vec::new();
+    for (k, row) in crate::markdown::wrap_spans(body, body_w)
+        .into_iter()
+        .enumerate()
+    {
+        let mut spans = if k == 0 {
+            prefix.clone()
+        } else {
+            vec![Span::raw(" ".repeat(indent))]
+        };
+        spans.extend(row.spans);
+        out.push(Line::from(spans));
+    }
+    out
 }
 
 /// Welcome banner: Martty logo, project URL, session facts. Shown while

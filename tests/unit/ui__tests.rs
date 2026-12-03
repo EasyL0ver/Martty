@@ -2885,6 +2885,158 @@ fn elicitation_overlay_renders_a_real_question_form() {
     assert!(frame.contains("enter"), "keyboard affordance\n{frame}");
 }
 
+/// A Copilot `ask_user` as copilot-host forwards it: the question is the
+/// form message, the answer one required field.
+fn ask_user_overlay(
+    question: &str,
+    kind: crate::elicitation::ElicitationFieldKind,
+    description: Option<&str>,
+) -> crate::app::ElicitationAskOverlay {
+    use crate::elicitation::{ElicitationField, ElicitationForm, ElicitationFormState};
+    crate::app::ElicitationAskOverlay {
+        form: ElicitationFormState::new(ElicitationForm {
+            url: None,
+            message: question.into(),
+            fields: vec![ElicitationField {
+                name: "answer".into(),
+                custom_name: None,
+                title: "Answer".into(),
+                description: description.map(Into::into),
+                required: true,
+                secret: false,
+                kind,
+            }],
+        }),
+        scroll: 0,
+        reply: None,
+    }
+}
+
+fn long_choices(count: usize, words: usize) -> crate::elicitation::ElicitationFieldKind {
+    use crate::elicitation::{ElicitationFieldKind, ElicitationOption};
+    ElicitationFieldKind::Single {
+        options: (1..=count)
+            .map(|n| ElicitationOption {
+                value: format!("c{n}"),
+                label: format!("Choice{n} {} LABELEND{n}", "word ".repeat(words).trim_end()),
+                description: None,
+                custom: false,
+            })
+            .collect(),
+        default: None,
+    }
+}
+
+#[test]
+fn long_ask_user_question_wraps_instead_of_truncating() {
+    let mut app = test_app();
+    app.show_banner = false;
+    let filler = "the agent explains its reasoning in a long sentence ".repeat(5);
+    let question = format!(
+        "{filler}ENDONE\n\n{filler}ENDTWO\n\n- a list item that is also quite long {filler}ENDTHREE"
+    );
+    app.elicitation_ask = Some(ask_user_overlay(
+        &question,
+        crate::elicitation::ElicitationFieldKind::Text { default: None },
+        Some(&format!("Suggested answers: {filler}SUGGESTEND")),
+    ));
+
+    let frame = dump_frame(&mut app, 100, 40);
+
+    for marker in ["ENDONE", "ENDTWO", "ENDTHREE", "SUGGESTEND", "Answer", "❯"] {
+        assert!(frame.contains(marker), "{marker} missing\n{frame}");
+    }
+    assert!(
+        !frame.contains("pgup"),
+        "a question that fits needs no scroll hint\n{frame}"
+    );
+    assert!(app.caret_cell.is_some(), "the answer field keeps its caret");
+}
+
+#[test]
+fn long_ask_user_choices_wrap_and_keep_the_selection() {
+    let mut app = test_app();
+    app.show_banner = false;
+    let mut overlay = ask_user_overlay("Pick one.", long_choices(3, 40), None);
+    overlay.form.fields[0].cursor = 1;
+    app.elicitation_ask = Some(overlay);
+
+    let frame = dump_frame(&mut app, 100, 40);
+
+    for marker in ["LABELEND1", "LABELEND2", "LABELEND3"] {
+        assert!(frame.contains(marker), "{marker} missing\n{frame}");
+    }
+    let focused = frame
+        .lines()
+        .find(|line| line.contains('▸'))
+        .expect("focused choice");
+    assert!(
+        focused.contains("(●) Choice2"),
+        "focus stays on the second choice: {focused}\n{frame}"
+    );
+    // Continuation rows hang under the label, not under the mark.
+    let col = |line: &str, needle: &str| {
+        line.find(needle).map(|byte| line[..byte].chars().count())
+    };
+    let mark_col = col(focused, "▸").unwrap();
+    let label_col = col(focused, "Choice2").expect("label");
+    let continuation: Vec<char> = frame
+        .lines()
+        .skip_while(|line| !line.contains("Choice2"))
+        .nth(1)
+        .expect("wrapped row")
+        .chars()
+        .collect();
+    assert!(
+        continuation[mark_col..label_col].iter().all(|c| *c == ' ')
+            && continuation[label_col] != ' ',
+        "hanging indent: {}\n{frame}",
+        continuation.iter().collect::<String>()
+    );
+}
+
+#[test]
+fn ask_user_question_taller_than_the_window_scrolls_with_answers_pinned() {
+    let mut app = test_app();
+    app.show_banner = false;
+    let question = (1..=80)
+        .map(|n| format!("- item {n:02}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    app.elicitation_ask = Some(ask_user_overlay(&question, long_choices(2, 1), None));
+
+    let top = dump_frame(&mut app, 100, 24);
+    assert!(top.contains("item 01"), "question starts at the top\n{top}");
+    assert!(!top.contains("item 80"), "the tail is below the fold\n{top}");
+    assert!(top.contains("pgup/pgdn/end scroll"), "scroll hint\n{top}");
+    assert!(top.contains("LABELEND2"), "answers stay pinned\n{top}");
+
+    app.elicitation_ask.as_mut().unwrap().scroll = usize::MAX;
+    let end = dump_frame(&mut app, 100, 24);
+    assert!(end.contains("item 80"), "End reaches the last row\n{end}");
+    assert!(end.contains("LABELEND1"), "answers stay pinned\n{end}");
+    let scroll = app.elicitation_ask.as_ref().unwrap().scroll;
+    assert!(scroll > 0 && scroll < 80, "offset normalized: {scroll}");
+}
+
+#[test]
+fn many_ask_user_choices_scroll_the_focused_one_into_view() {
+    let mut app = test_app();
+    app.show_banner = false;
+    let mut overlay = ask_user_overlay("Which one?", long_choices(40, 1), None);
+    overlay.form.fields[0].cursor = 39;
+    app.elicitation_ask = Some(overlay);
+
+    let frame = dump_frame(&mut app, 100, 20);
+
+    assert!(frame.contains("Which one?"), "question stays visible\n{frame}");
+    let focused = frame
+        .lines()
+        .find(|line| line.contains('▸'))
+        .expect("focused choice visible");
+    assert!(focused.contains("LABELEND40"), "{focused}\n{frame}");
+}
+
 #[test]
 fn elicitation_text_field_owns_the_terminal_cursor_instead_of_the_composer() {
     use crate::app::ElicitationAskOverlay;

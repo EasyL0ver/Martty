@@ -20,6 +20,7 @@ All notable changes to this project are documented here. The project follows
 
 - Keep assistant replies in chronological order when replaying ACP history without message-final metadata.
 - Draw a `session/load` history replay once, at the latest messages, instead of scrolling through every replayed update.
+- The ask form (elicitation, e.g. Copilot `ask_user`) wraps the whole question, field title and answer labels to the box instead of cutting them off at the right edge. A question taller than the window scrolls (PgUp/PgDn/Home/End) with the answers pinned below it; a long answer list scrolls to keep the focused answer visible.
 
 ## [0.3.3] - 2026-10-17
 
