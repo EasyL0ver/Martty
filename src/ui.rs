@@ -1898,7 +1898,15 @@ fn state_line(app: &App) -> Option<Line<'static>> {
         return None;
     }
     match state {
-        RunState::Idle => return None,
+        // A copilot-host session waiting on a scheduler watch or timer says on what.
+        RunState::Idle => {
+            let text = active_child.is_none().then(|| app.host_status_line()).flatten()?;
+            spans.push(Span::styled("◷ ", Style::default().fg(theme.brand_soft)));
+            spans.push(Span::styled(
+                format!("{} {text}", app.locale.tr("waiting:", "等待：")),
+                Style::default().fg(theme.caption),
+            ));
+        }
         RunState::Starting | RunState::Running => {
             let waiting_for_input = app.elicitation_ask.is_some();
             spans.push(Span::styled(
@@ -2475,7 +2483,8 @@ fn draw_chat(f: &mut Frame, app: &mut App, area: Rect) {
         owners.extend(layout.owners);
     }
     // Active work rides as the transcript's last line — hugging the newest
-    // message (no separator; it scrolls with the list). Idle draws nothing.
+    // message (no separator; it scrolls with the list). Idle draws nothing, or
+    // what a copilot-host session waits on.
     if !app.show_banner {
         if let Some(line) = state_line(app) {
             lines.push(line);

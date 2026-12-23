@@ -1475,6 +1475,40 @@ fn elicitation_wait_uses_the_state_line_without_claiming_the_agent_is_working() 
 }
 
 #[test]
+fn idle_session_shows_what_it_waits_on_from_copilot_host() {
+    let mut app = test_app();
+    app.state = RunState::Idle;
+    assert!(state_line(&app).is_none(), "quiet idle session draws nothing");
+
+    let session = app.session_id.clone();
+    app.set_host_status_line(&serde_json::json!({
+        "sessionId": session,
+        "text": "watch #7 PR 99: checks missing",
+    }));
+    app.set_host_status_line(&serde_json::json!({ "sessionId": "other", "text": "elsewhere" }));
+    let rendered = state_line(&app)
+        .expect("waiting line")
+        .spans
+        .iter()
+        .map(|span| span.content.as_ref())
+        .collect::<String>();
+    assert_eq!(rendered, "◷ waiting: watch #7 PR 99: checks missing");
+
+    // A running turn shows its own state; null clears the line.
+    app.state = RunState::Running;
+    let running = state_line(&app)
+        .expect("running line")
+        .spans
+        .iter()
+        .map(|span| span.content.as_ref())
+        .collect::<String>();
+    assert!(!running.contains("waiting:"), "{running}");
+    app.state = RunState::Idle;
+    app.set_host_status_line(&serde_json::json!({ "sessionId": session, "text": null }));
+    assert!(state_line(&app).is_none());
+}
+
+#[test]
 fn long_input_wraps_in_the_well() {
     let mut app = test_app();
     app.show_banner = false;

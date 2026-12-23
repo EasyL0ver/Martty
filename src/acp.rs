@@ -2511,8 +2511,11 @@ where
                     return Ok(Handled::Yes);
                 }
                 // copilot-host multiplexing: another client answered the request this tab
-                // shows, or the host resolved it; close the prompt.
-                if msg.method() == "_copilot_host/request_withdrawn" {
+                // shows, or the host resolved it; close the prompt. Status line: what the
+                // session waits on while it is idle (a scheduler watch or timer).
+                if msg.method() == "_copilot_host/request_withdrawn"
+                    || msg.method() == "_copilot_host/status_line"
+                {
                     let _ = bus_u.send(AppEvent::Rpc {
                         method: msg.method().into(),
                         params: msg.params().clone(),

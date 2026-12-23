@@ -1571,6 +1571,10 @@ pub struct App {
     /// tab (session id + when the confirm was armed).
     close_armed: Option<(String, Instant)>,
     pub session_id: String,
+    /// copilot-host `_copilot_host/status_line`: what each session waits on (a
+    /// scheduler watch or timer), by session id. Shown in the state line while
+    /// that session is idle.
+    pub(crate) host_status_lines: HashMap<String, String>,
     /// Parked sessions — every session except the viewed one (issue #94).
     /// Conceptual tab order is this list with the live session spliced in
     /// at `current`; the App's own fields above always mirror the live tab.
@@ -2061,6 +2065,7 @@ impl App {
             ctrl_c_armed: None,
             close_armed: None,
             session_id,
+            host_status_lines: HashMap::new(),
             parked: Vec::new(),
             current: 0,
             awaiting_binds: VecDeque::new(),
@@ -3837,6 +3842,10 @@ impl App {
                     if let Some(session) = params.get("sessionId").and_then(serde_json::Value::as_str) {
                         self.withdraw_asks(session);
                     }
+                    return;
+                }
+                if method == "_copilot_host/status_line" {
+                    self.set_host_status_line(&params);
                     return;
                 }
                 if method == crate::cordis::AGENTS_NAVIGATE {
@@ -7305,6 +7314,33 @@ impl App {
             slot.elicitation_ask = None;
         }
         self.needs_redraw = true;
+    }
+
+    /// copilot-host `_copilot_host/status_line {sessionId, text}`: what the
+    /// session waits on; `text` null or blank clears it.
+    pub(crate) fn set_host_status_line(&mut self, params: &serde_json::Value) {
+        let Some(session) = params.get("sessionId").and_then(serde_json::Value::as_str) else {
+            return;
+        };
+        match params
+            .get("text")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+        {
+            Some(text) => {
+                self.host_status_lines.insert(session.to_string(), text.to_string());
+            }
+            None => {
+                self.host_status_lines.remove(session);
+            }
+        }
+        self.needs_redraw = true;
+    }
+
+    /// The viewed session's copilot-host status line, if any.
+    pub(crate) fn host_status_line(&self) -> Option<&str> {
+        self.host_status_lines.get(&self.session_id).map(String::as_str)
     }
 
     fn handle_picker_key(&mut self, key: KeyEvent, ctl: &Controller) {
